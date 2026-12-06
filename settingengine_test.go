@@ -703,3 +703,9 @@ func TestSetQUICStack(t *testing.T) {
 	s.SetQUICStack(stack)
 	assert.Equal(t, stack, s.quicStack)
 }
+
+func TestSetRoQALPN(t *testing.T) {
+	var s SettingEngine
+	s.SetRoQALPN("roq-15", "roq-14")
+	assert.Equal(t, []string{"roq-15", "roq-14"}, s.roqALPN)
+}

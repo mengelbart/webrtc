@@ -121,6 +121,7 @@ type SettingEngine struct {
 	ignoreRidPauseForRecv                     bool
 	quicStack                                 QUICStack
 	rtpOverQUIC                               bool
+	roqALPN                                   []string
 }
 
 type renominationSettings struct {
@@ -750,6 +751,12 @@ func (e *SettingEngine) SetIgnoreRidPauseForRecv(ignoreRidPauseForRecv bool) {
 // See QUICStack for the requirements on the implementation.
 func (e *SettingEngine) SetQUICStack(stack QUICStack) {
 	e.quicStack = stack
+}
+
+// SetRoQALPN sets the ALPN tokens offered and accepted for RTP over QUIC, in order of preference.
+// An empty list selects the token of draft-ietf-avtcore-rtp-over-quic-14 ("roq-14").
+func (e *SettingEngine) SetRoQALPN(protocols ...string) {
+	e.roqALPN = protocols
 }
 
 // EnableRTPOverQUIC controls if audio and video are negotiated as RTP over QUIC (RoQ)

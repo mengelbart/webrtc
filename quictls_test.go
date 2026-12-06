@@ -110,9 +110,9 @@ func TestQUICTLSConfigHandshake(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, tc.clientExpectsFingerprint, tc.skipVerification)
+			clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, nil, tc.clientExpectsFingerprint, tc.skipVerification)
 			require.NoError(t, err)
-			serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, tc.serverExpectsFingerprint, tc.skipVerification)
+			serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, nil, tc.serverExpectsFingerprint, tc.skipVerification)
 			require.NoError(t, err)
 
 			client, server := quicTLSHandshake(t, clientConf, serverConf)
@@ -150,9 +150,9 @@ func TestQUICTLSConfigALPNMismatch(t *testing.T) {
 	serverCert, serverFingerprints := newQUICTLSTestCertificate(t)
 
 	t.Run("ServerOtherALPN", func(t *testing.T) {
-		clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, serverFingerprints, false)
+		clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, nil, serverFingerprints, false)
 		require.NoError(t, err)
-		serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, clientFingerprints, false)
+		serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, nil, clientFingerprints, false)
 		require.NoError(t, err)
 		serverConf.NextProtos = []string{"h3"}
 
@@ -162,11 +162,11 @@ func TestQUICTLSConfigALPNMismatch(t *testing.T) {
 	})
 
 	t.Run("ClientWithoutALPN", func(t *testing.T) {
-		clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, serverFingerprints, false)
+		clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, nil, serverFingerprints, false)
 		require.NoError(t, err)
 		clientConf.NextProtos = nil
 		clientConf.VerifyConnection = nil
-		serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, clientFingerprints, false)
+		serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, nil, clientFingerprints, false)
 		require.NoError(t, err)
 
 		_, server := quicTLSHandshake(t, clientConf, serverConf)
@@ -181,11 +181,11 @@ func TestQUICTLSConfigRejectsTLS12(t *testing.T) {
 	clientCert, clientFingerprints := newQUICTLSTestCertificate(t)
 	serverCert, serverFingerprints := newQUICTLSTestCertificate(t)
 
-	clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, serverFingerprints, false)
+	clientConf, err := newQUICTLSConfig(clientCert, DTLSRoleClient, nil, serverFingerprints, false)
 	require.NoError(t, err)
 	clientConf.MinVersion = tls.VersionTLS12
 	clientConf.MaxVersion = tls.VersionTLS12
-	serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, clientFingerprints, false)
+	serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, nil, clientFingerprints, false)
 	require.NoError(t, err)
 
 	client, server := quicTLSHandshake(t, clientConf, serverConf)
@@ -197,15 +197,35 @@ func TestQUICTLSConfigInvalidParameters(t *testing.T) {
 	cert, fingerprints := newQUICTLSTestCertificate(t)
 
 	for _, role := range []DTLSRole{DTLSRoleUnknown, DTLSRoleAuto} {
-		_, err := newQUICTLSConfig(cert, role, fingerprints, false)
+		_, err := newQUICTLSConfig(cert, role, nil, fingerprints, false)
 		require.ErrorIs(t, err, errQUICInvalidRole)
 	}
 
-	_, err := newQUICTLSConfig(Certificate{}, DTLSRoleClient, fingerprints, false)
+	_, err := newQUICTLSConfig(Certificate{}, DTLSRoleClient, nil, fingerprints, false)
 	require.ErrorIs(t, err, errQUICInvalidCertificate)
 
-	serverConf, err := newQUICTLSConfig(cert, DTLSRoleServer, fingerprints, false)
+	serverConf, err := newQUICTLSConfig(cert, DTLSRoleServer, nil, fingerprints, false)
 	require.NoError(t, err)
 	require.Equal(t, tls.RequireAnyClientCert, serverConf.ClientAuth)
 	require.True(t, serverConf.SessionTicketsDisabled)
+}
+
+func TestQUICTLSConfigCustomALPN(t *testing.T) {
+	lim := test.TimeOut(10 * time.Second)
+	defer lim.Stop()
+
+	clientCert, clientFingerprints := newQUICTLSTestCertificate(t)
+	serverCert, serverFingerprints := newQUICTLSTestCertificate(t)
+
+	clientConf, err := newQUICTLSConfig(
+		clientCert, DTLSRoleClient, []string{"roq-15", roqALPN}, serverFingerprints, false,
+	)
+	require.NoError(t, err)
+	serverConf, err := newQUICTLSConfig(serverCert, DTLSRoleServer, []string{roqALPN}, clientFingerprints, false)
+	require.NoError(t, err)
+
+	client, server := quicTLSHandshake(t, clientConf, serverConf)
+	require.NoError(t, client.err)
+	require.NoError(t, server.err)
+	require.Equal(t, roqALPN, client.state.NegotiatedProtocol)
 }
