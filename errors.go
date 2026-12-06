@@ -207,6 +207,10 @@ var (
 	errIdentityProviderNotImplemented   = errors.New("identity provider is not implemented")
 	errNoMatchingCertificateFingerprint = errors.New("remote certificate does not match any fingerprint")
 
+	errQUICInvalidCertificate = errors.New("QUIC requires a certificate with a private key")
+	errQUICInvalidRole        = errors.New("QUIC role must be client or server")
+	errQUICALPNMismatch       = errors.New("QUIC peer did not negotiate the RoQ ALPN")
+
 	errICEConnectionNotStarted        = errors.New("ICE connection not started")
 	errICECandidateTypeUnknown        = errors.New("unknown candidate type")
 	errICEInvalidConvertCandidateType = errors.New(

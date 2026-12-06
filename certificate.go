@@ -126,6 +126,27 @@ func (c Certificate) GetFingerprints() ([]DTLSFingerprint, error) {
 	return res[:i+1], nil
 }
 
+// validateCertificateFingerprint returns nil if cert matches any of fingerprints.
+func validateCertificateFingerprint(cert *x509.Certificate, fingerprints []DTLSFingerprint) error {
+	for _, fp := range fingerprints {
+		hashAlgo, err := fingerprint.HashFromString(fp.Algorithm)
+		if err != nil {
+			return err
+		}
+
+		value, err := fingerprint.Fingerprint(cert, hashAlgo)
+		if err != nil {
+			return err
+		}
+
+		if strings.EqualFold(value, fp.Value) {
+			return nil
+		}
+	}
+
+	return errNoMatchingCertificateFingerprint
+}
+
 // GenerateCertificate causes the creation of an X.509 certificate and
 // corresponding private key.
 func GenerateCertificate(secretKey crypto.PrivateKey) (*Certificate, error) {

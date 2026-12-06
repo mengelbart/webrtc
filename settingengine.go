@@ -119,6 +119,7 @@ type SettingEngine struct {
 	dataChannelBlockWrite                     bool
 	handleUndeclaredSSRCWithoutAnswer         bool
 	ignoreRidPauseForRecv                     bool
+	quicStack                                 QUICStack
 }
 
 type renominationSettings struct {
@@ -742,4 +743,10 @@ func (e *SettingEngine) SetHandleUndeclaredSSRCWithoutAnswer(handleUndeclaredSSR
 // (simulcast layer).
 func (e *SettingEngine) SetIgnoreRidPauseForRecv(ignoreRidPauseForRecv bool) {
 	e.ignoreRidPauseForRecv = ignoreRidPauseForRecv
+}
+
+// SetQUICStack sets the QUIC implementation used for RTP over QUIC.
+// See QUICStack for the requirements on the implementation.
+func (e *SettingEngine) SetQUICStack(stack QUICStack) {
+	e.quicStack = stack
 }

@@ -16,13 +16,11 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/pion/dtls/v3"
-	"github.com/pion/dtls/v3/pkg/crypto/fingerprint"
 	"github.com/pion/interceptor"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
@@ -755,23 +753,7 @@ func (t *DTLSTransport) Stop() error {
 }
 
 func (t *DTLSTransport) validateFingerPrint(remoteCert *x509.Certificate) error {
-	for _, fp := range t.remoteParameters.Fingerprints {
-		hashAlgo, err := fingerprint.HashFromString(fp.Algorithm)
-		if err != nil {
-			return err
-		}
-
-		remoteValue, err := fingerprint.Fingerprint(remoteCert, hashAlgo)
-		if err != nil {
-			return err
-		}
-
-		if strings.EqualFold(remoteValue, fp.Value) {
-			return nil
-		}
-	}
-
-	return errNoMatchingCertificateFingerprint
+	return validateCertificateFingerprint(remoteCert, t.remoteParameters.Fingerprints)
 }
 
 func (t *DTLSTransport) ensureICEConn() error {
