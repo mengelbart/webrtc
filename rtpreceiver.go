@@ -85,6 +85,10 @@ func (api *API) NewRTPReceiver(kind RTPCodecType, transport *DTLSTransport) (*RT
 		return nil, errRTPReceiverDTLSTransportNil
 	}
 
+	return api.newRTPReceiver(kind, transport), nil
+}
+
+func (api *API) newRTPReceiver(kind RTPCodecType, transport rtpTransport) *RTPReceiver {
 	rtpReceiver := &RTPReceiver{
 		kind:       kind,
 		transport:  transport,
@@ -98,7 +102,7 @@ func (api *API) NewRTPReceiver(kind RTPCodecType, transport *DTLSTransport) (*RT
 		log: api.settingEngine.LoggerFactory.NewLogger("RTPReceiver"),
 	}
 
-	return rtpReceiver, nil
+	return rtpReceiver
 }
 
 func (r *RTPReceiver) setRTPTransceiver(tr *RTPTransceiver) {

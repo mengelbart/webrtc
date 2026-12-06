@@ -7,9 +7,6 @@ package webrtc
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -107,25 +104,11 @@ func (api *API) NewDTLSTransport(transport *ICETransport, certificates []Certifi
 		log:          api.settingEngine.LoggerFactory.NewLogger("DTLSTransport"),
 	}
 
-	if len(certificates) > 0 {
-		now := time.Now()
-		for _, x509Cert := range certificates {
-			if !x509Cert.Expires().IsZero() && now.After(x509Cert.Expires()) {
-				return nil, &rtcerr.InvalidAccessError{Err: ErrCertificateExpired}
-			}
-			trans.certificates = append(trans.certificates, x509Cert)
-		}
-	} else {
-		sk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, &rtcerr.UnknownError{Err: err}
-		}
-		certificate, err := GenerateCertificate(sk)
-		if err != nil {
-			return nil, err
-		}
-		trans.certificates = []Certificate{*certificate}
+	certs, err := validOrGeneratedCertificates(certificates)
+	if err != nil {
+		return nil, err
 	}
+	trans.certificates = certs
 
 	return trans, nil
 }
@@ -857,10 +840,20 @@ func (t *DTLSTransport) streamsForSSRC(
 		return nil, err
 	}
 
-	rtpReader := &srtpRTPReader{readStream: rtpReadStream}
-	rtpInterceptor := t.api.interceptor.BindRemoteStream(streamInfo, rtpReader)
+	return bindStreamsForSSRC(t.api, rtpReadStream, rtcpReadStream, streamInfo), nil
+}
 
-	rtcpInterceptor := t.api.interceptor.BindRTCPReader(interceptor.RTCPReaderFunc(
+// bindStreamsForSSRC binds the read streams of a SSRC to the interceptors.
+func bindStreamsForSSRC(
+	api *API,
+	rtpReadStream rtpStreamReader,
+	rtcpReadStream rtcpStreamReader,
+	streamInfo *interceptor.StreamInfo,
+) *streamsForSSRCResult {
+	rtpReader := &srtpRTPReader{readStream: rtpReadStream}
+	rtpInterceptor := api.interceptor.BindRemoteStream(streamInfo, rtpReader)
+
+	rtcpInterceptor := api.interceptor.BindRTCPReader(interceptor.RTCPReaderFunc(
 		func(in []byte, a interceptor.Attributes) (n int, attributes interceptor.Attributes, err error) {
 			n, err = rtcpReadStream.Read(in)
 
@@ -871,10 +864,10 @@ func (t *DTLSTransport) streamsForSSRC(
 	return &streamsForSSRCResult{
 		rtpReadStream:             rtpReadStream,
 		rtpInterceptor:            rtpInterceptor,
-		startRTPReaderImmediately: rtpInterceptor != rtpReader && t.api.settingEngine.BufferFactory == nil,
+		startRTPReaderImmediately: rtpInterceptor != rtpReader && api.settingEngine.BufferFactory == nil,
 		rtcpReadStream:            rtcpReadStream,
 		rtcpInterceptor:           rtcpInterceptor,
-	}, nil
+	}
 }
 
 func (t *DTLSTransport) getLocalCryptexMode() srtp.CryptexMode {

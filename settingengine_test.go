@@ -691,15 +691,11 @@ func TestSettingEngine_HandleUndeclaredSSRCWithoutAnswer(t *testing.T) {
 	assert.True(t, se.handleUndeclaredSSRCWithoutAnswer)
 }
 
-type testQUICStack struct {
-	QUICStack
-}
-
 func TestSetQUICStack(t *testing.T) {
 	var s SettingEngine
 	assert.Nil(t, s.quicStack)
 
-	stack := &testQUICStack{}
+	stack := newTestQUICStack()
 	s.SetQUICStack(stack)
 	assert.Equal(t, stack, s.quicStack)
 }

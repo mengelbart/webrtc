@@ -6,6 +6,7 @@ package webrtc
 import (
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -275,4 +276,29 @@ func (c Certificate) PEM() (string, error) {
 	}
 
 	return builder.String(), nil
+}
+
+// validOrGeneratedCertificates rejects expired certificates and generates one if none are given.
+func validOrGeneratedCertificates(certificates []Certificate) ([]Certificate, error) {
+	if len(certificates) == 0 {
+		sk, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, &rtcerr.UnknownError{Err: err}
+		}
+		certificate, err := GenerateCertificate(sk)
+		if err != nil {
+			return nil, err
+		}
+
+		return []Certificate{*certificate}, nil
+	}
+
+	now := time.Now()
+	for _, cert := range certificates {
+		if !cert.Expires().IsZero() && now.After(cert.Expires()) {
+			return nil, &rtcerr.InvalidAccessError{Err: ErrCertificateExpired}
+		}
+	}
+
+	return append([]Certificate(nil), certificates...), nil
 }

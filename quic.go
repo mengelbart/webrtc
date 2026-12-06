@@ -8,6 +8,7 @@ package webrtc
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -40,6 +41,7 @@ type QUICConfig struct {
 // QUICConnection is an established QUIC connection returned by a QUICStack.
 type QUICConnection interface {
 	// SendDatagram sends b as an unreliable QUIC DATAGRAM frame.
+	// It returns a *QUICDatagramTooLargeError if b does not fit into a single packet.
 	SendDatagram(b []byte) error
 
 	// ReceiveDatagram blocks until a DATAGRAM frame is received or ctx is done.
@@ -51,7 +53,9 @@ type QUICConnection interface {
 	// AcceptUniStream blocks until the peer opens a unidirectional stream or ctx is done.
 	AcceptUniStream(ctx context.Context) (QUICReceiveStream, error)
 
-	// CloseWithError closes the connection with an application error code and reason.
+	// CloseWithError closes the connection with an application error code and reason
+	// and releases all resources of the connection. The net.PacketConn passed to the
+	// QUICStack is closed by pion afterwards.
 	CloseWithError(code uint64, reason string) error
 
 	// Context returns a context that is canceled when the connection is closed.
@@ -94,4 +98,15 @@ type QUICConnectionStats struct {
 	MinRTT      time.Duration
 	LatestRTT   time.Duration
 	SmoothedRTT time.Duration
+}
+
+// QUICDatagramTooLargeError is returned by QUICConnection.SendDatagram when a DATAGRAM
+// payload exceeds the size the connection can currently send.
+type QUICDatagramTooLargeError struct {
+	// MaxPayloadSize is the largest DATAGRAM payload the connection can currently send.
+	MaxPayloadSize int
+}
+
+func (e *QUICDatagramTooLargeError) Error() string {
+	return fmt.Sprintf("QUIC DATAGRAM too large, maximum payload size is %d", e.MaxPayloadSize)
 }

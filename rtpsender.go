@@ -64,6 +64,10 @@ func (api *API) NewRTPSender(track TrackLocal, transport *DTLSTransport) (*RTPSe
 		return nil, errRTPSenderDTLSTransportNil
 	}
 
+	return api.newRTPSender(track, transport)
+}
+
+func (api *API) newRTPSender(track TrackLocal, transport rtpTransport) (*RTPSender, error) {
 	id, err := randutil.GenerateCryptoRandomString(32, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	if err != nil {
 		return nil, err
