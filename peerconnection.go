@@ -77,6 +77,12 @@ type PeerConnection struct {
 	rtpTransceivers        []*RTPTransceiver
 	nonMediaBandwidthProbe atomic.Value // RTPReceiver
 
+	// RTP transport negotiated by the last answer, guarded by mu.
+	rtpTransportKind rtpTransportKind
+	roqFlowIDs       map[string]uint64
+	roqBundleFlowID  uint64
+	roqTLSID         string
+
 	onSignalingStateChangeHandler     func(SignalingState)
 	onICEConnectionStateChangeHandler atomic.Value // func(ICEConnectionState)
 	onConnectionStateChangeHandler    atomic.Value // func(PeerConnectionState)
@@ -1162,9 +1168,14 @@ func (pc *PeerConnection) SetLocalDescription(desc SessionDescription) error {
 	if err := desc.parsed.UnmarshalString(desc.SDP); err != nil {
 		return err
 	}
+	rtpTransport, rtpTransportErr := rtpTransportFromAnswer(&desc)
+	if rtpTransportErr != nil {
+		return &rtcerr.InvalidAccessError{Err: rtpTransportErr}
+	}
 	if err := pc.setDescription(&desc, stateChangeOpSetLocal); err != nil {
 		return err
 	}
+	pc.setRTPTransport(rtpTransport)
 
 	// Our own local description declares what we're willing to receive (RFC 9335 Section 4). If a
 	// renegotiation changes that declaration (for example, an answer that now includes Cryptex where
@@ -1271,9 +1282,17 @@ func (pc *PeerConnection) SetRemoteDescription(desc SessionDescription) error {
 	if pc.pendingLocalDescription != nil {
 		localDesc = pc.pendingLocalDescription
 	}
+	rtpTransportErr := pc.validateRemoteRTPTransport(&desc, localDesc)
 	pc.mu.Unlock()
 	if cryptexErr != nil {
 		return cryptexErr
+	}
+	if rtpTransportErr != nil {
+		return &rtcerr.InvalidAccessError{Err: rtpTransportErr}
+	}
+	rtpTransport, rtpTransportErr := rtpTransportFromAnswer(&desc)
+	if rtpTransportErr != nil {
+		return &rtcerr.InvalidAccessError{Err: rtpTransportErr}
 	}
 
 	// An answer can only keep or drop the simulcast rids of our offer, it cannot add any.
@@ -1294,6 +1313,7 @@ func (pc *PeerConnection) SetRemoteDescription(desc SessionDescription) error {
 	if err := pc.setDescription(&desc, stateChangeOpSetRemote); err != nil {
 		return err
 	}
+	pc.setRTPTransport(rtpTransport)
 
 	if err := pc.api.mediaEngine.updateFromRemoteDescription(*desc.parsed); err != nil {
 		return err
@@ -3284,7 +3304,8 @@ func (pc *PeerConnection) generateUnmatchedSDP(
 	}
 
 	isPlanB := pc.configuration.SDPSemantics == SDPSemanticsPlanB
-	cryptexEnabledByPolicy := pc.configuration.RTPHeaderEncryptionPolicy != RTPHeaderEncryptionPolicyDisable
+	cryptexEnabledByPolicy := pc.configuration.RTPHeaderEncryptionPolicy != RTPHeaderEncryptionPolicyDisable &&
+		pc.offerRTPTransportKind() != rtpTransportKindRoQ
 
 	mediaSections := []mediaSection{}
 	// Needed for pc.sctpTransport.dataChannelsRequested
@@ -3356,6 +3377,10 @@ func (pc *PeerConnection) generateUnmatchedSDP(
 		}
 	}
 
+	if err = pc.setMediaSectionsRTPTransport(mediaSections, true); err != nil {
+		return nil, err
+	}
+
 	dtlsFingerprints, err := pc.configuration.Certificates[0].GetFingerprints()
 	if err != nil {
 		return nil, err
@@ -3421,7 +3446,7 @@ func (pc *PeerConnection) generateMatchedSDP(
 	if cryptexEnabledByPolicy {
 		if includeUnmatched {
 			// Offers are generated with session-level Cryptex to avoid mixed per-media negotiation.
-			cryptexAtSessionLevel = true
+			cryptexAtSessionLevel = pc.offerRTPTransportKind() != rtpTransportKindRoQ
 		} else {
 			// Answers must mirror the attribute level (session vs media) used by the remote offer.
 			negotiatedForAnyMedia, _ := cryptexNegotiatedInSDP(remoteDescription.parsed)
@@ -3587,6 +3612,10 @@ func (pc *PeerConnection) generateMatchedSDP(
 
 	if pc.configuration.SDPSemantics == SDPSemanticsUnifiedPlanWithFallback && detectedPlanB {
 		pc.log.Info("Plan-B Offer detected; responding with Plan-B Answer")
+	}
+
+	if err = pc.setMediaSectionsRTPTransport(mediaSections, includeUnmatched); err != nil {
+		return nil, err
 	}
 
 	dtlsFingerprints, err := pc.configuration.Certificates[0].GetFingerprints()

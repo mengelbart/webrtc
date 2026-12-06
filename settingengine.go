@@ -120,6 +120,7 @@ type SettingEngine struct {
 	handleUndeclaredSSRCWithoutAnswer         bool
 	ignoreRidPauseForRecv                     bool
 	quicStack                                 QUICStack
+	rtpOverQUIC                               bool
 }
 
 type renominationSettings struct {
@@ -749,4 +750,14 @@ func (e *SettingEngine) SetIgnoreRidPauseForRecv(ignoreRidPauseForRecv bool) {
 // See QUICStack for the requirements on the implementation.
 func (e *SettingEngine) SetQUICStack(stack QUICStack) {
 	e.quicStack = stack
+}
+
+// EnableRTPOverQUIC controls if audio and video are negotiated as RTP over QUIC (RoQ)
+// instead of DTLS-SRTP. When enabled, offers use the QUIC/RTP/AVPF proto and remote
+// QUIC/RTP/AVPF media sections are accepted. When disabled, remote RoQ media sections are rejected.
+// Data channels keep using DTLS and SCTP. There is no fallback to DTLS-SRTP within an offer,
+// so both peers must enable RoQ. The negotiated transport is kept across renegotiation.
+// Media transport over QUIC is not implemented yet, this only affects SDP negotiation.
+func (e *SettingEngine) EnableRTPOverQUIC(isEnabled bool) {
+	e.rtpOverQUIC = isEnabled
 }

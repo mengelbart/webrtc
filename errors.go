@@ -297,6 +297,12 @@ var (
 	errSDPMediaSectionMultipleTrackInvalid = errors.New(
 		"invalid Media Section. Can not have multiple tracks in one MediaSection in UnifiedPlan",
 	)
+	errSDPRTPTransportKindMixed    = errors.New("DTLS-SRTP and RTP over QUIC media sections can not be mixed")
+	errSDPRTPTransportKindChanged  = errors.New("RTP transport can not change during renegotiation")
+	errSDPRTPTransportKindMismatch = errors.New("answer RTP transport does not match the offer")
+	errSDPRoQFlowIDMissing         = errors.New("RTP over QUIC media section without roq-flow-id")
+	errSDPRoQFlowIDInvalid         = errors.New("invalid roq-flow-id")
+	errSDPRoQFlowIDMismatch        = errors.New("answer roq-flow-id does not match the offer")
 
 	errSettingEngineSetAnsweringDTLSRole = errors.New("SetAnsweringDTLSRole must DTLSRoleClient or DTLSRoleServer")
 

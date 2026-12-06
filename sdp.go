@@ -627,10 +627,21 @@ func addTransceiverSDP(
 		WithICECredentials(iceParams.UsernameFragment, iceParams.Password).
 		WithPropertyAttribute(sdp.AttrKeyRTCPMux).
 		WithPropertyAttribute(sdp.AttrKeyRTCPRsize)
+	protos := []string{"UDP", "TLS", "RTP", "SAVPF"}
+	if mediaSection.roq {
+		protos = slices.Clone(sdpRoQProtos)
+		media.MediaName.Protos = protos
+		media.WithValueAttribute(sdpAttributeTLSID, mediaSection.roqTLSID).
+			WithValueAttribute(sdpAttributeRoQFlowID, strconv.FormatUint(mediaSection.roqFlowID, 10))
+	}
 
 	codecs := transceiver.getCodecs()
 	if mediaSection.remoteOffer != nil && !hasCommonCodec(mediaSection.remoteOffer, codecs) {
 		codecs = nil
+	}
+	if mediaSection.rejected {
+		codecs = nil
+		protos = mediaSection.remoteOffer.MediaName.Protos
 	}
 	for _, codec := range codecs {
 		name := strings.TrimPrefix(codec.MimeType, "audio/")
@@ -666,7 +677,7 @@ func addTransceiverSDP(
 			MediaName: sdp.MediaName{
 				Media:   transceiver.kind.String(),
 				Port:    sdp.RangedPort{Value: 0},
-				Protos:  []string{"UDP", "TLS", "RTP", "SAVPF"},
+				Protos:  protos,
 				Formats: []string{"0"},
 			},
 			ConnectionInformation: &sdp.ConnectionInformation{
@@ -758,6 +769,10 @@ type mediaSection struct {
 	matchExtensions map[string]int
 	rids            []*simulcastRid
 	cryptex         bool
+	roq             bool
+	roqFlowID       uint64
+	roqTLSID        string
+	rejected        bool
 }
 
 func bundleMatchFromRemote(matchBundleGroup *string) func(mid string) bool {
