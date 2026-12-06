@@ -16,16 +16,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// skipWithoutSDPQUICProto skips tests that need pion/sdp to parse the QUIC proto.
-func skipWithoutSDPQUICProto(t *testing.T) {
-	t.Helper()
-
-	desc := "v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=video 9 QUIC/RTP/AVPF 96\r\n"
-	if err := (&sdp.SessionDescription{}).UnmarshalString(desc); err != nil {
-		t.Skipf("pion/sdp can not parse the QUIC proto: %v", err)
-	}
-}
-
 func newRoQPeerConnection(t *testing.T, enabled bool) *PeerConnection {
 	t.Helper()
 
@@ -141,8 +131,6 @@ func assertNegotiatedRTPTransport(
 }
 
 func TestRoQOfferAnswer(t *testing.T) {
-	skipWithoutSDPQUICProto(t)
-
 	lim := test.TimeOut(time.Second * 30)
 	defer lim.Stop()
 
@@ -194,8 +182,6 @@ func TestRoQOfferAnswer(t *testing.T) {
 }
 
 func TestRoQAnswerEchoesRemoteFlowIDs(t *testing.T) {
-	skipWithoutSDPQUICProto(t)
-
 	lim := test.TimeOut(time.Second * 30)
 	defer lim.Stop()
 
@@ -237,8 +223,6 @@ func TestRoQAnswerEchoesRemoteFlowIDs(t *testing.T) {
 }
 
 func TestRoQRejectedWhenDisabled(t *testing.T) {
-	skipWithoutSDPQUICProto(t)
-
 	lim := test.TimeOut(time.Second * 30)
 	defer lim.Stop()
 
@@ -269,8 +253,6 @@ func TestRoQRejectedWhenDisabled(t *testing.T) {
 }
 
 func TestRoQRejectsUnsupportedProto(t *testing.T) {
-	skipWithoutSDPQUICProto(t)
-
 	lim := test.TimeOut(time.Second * 30)
 	defer lim.Stop()
 
@@ -352,8 +334,6 @@ func TestRoQDefaultOfferUnchanged(t *testing.T) {
 }
 
 func TestRoQRemoteDescriptionErrors(t *testing.T) {
-	skipWithoutSDPQUICProto(t)
-
 	replaceNth := func(text, old, replacement string, n int) string {
 		idx := 0
 		for range n {
@@ -471,8 +451,6 @@ func TestRoQRemoteDescriptionErrors(t *testing.T) {
 }
 
 func TestRoQRenegotiation(t *testing.T) {
-	skipWithoutSDPQUICProto(t)
-
 	lim := test.TimeOut(time.Second * 30)
 	defer lim.Stop()
 
