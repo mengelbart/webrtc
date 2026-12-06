@@ -394,30 +394,7 @@ func (t *DTLSTransport) acceptRTCPStream() (rtcpStreamReader, SSRC, error) {
 }
 
 func (t *DTLSTransport) role() DTLSRole {
-	// If remote has an explicit role use the inverse
-	switch t.remoteParameters.Role {
-	case DTLSRoleClient:
-		return DTLSRoleServer
-	case DTLSRoleServer:
-		return DTLSRoleClient
-	default:
-	}
-
-	// If SettingEngine has an explicit role
-	switch t.api.settingEngine.answeringDTLSRole {
-	case DTLSRoleServer:
-		return DTLSRoleServer
-	case DTLSRoleClient:
-		return DTLSRoleClient
-	default:
-	}
-
-	// Remote was auto and no explicit role was configured via SettingEngine
-	if t.iceTransport.Role() == ICERoleControlling {
-		return DTLSRoleServer
-	}
-
-	return defaultDtlsRoleAnswer
+	return resolveTLSRole(t.remoteParameters.Role, t.api.settingEngine.answeringDTLSRole, t.iceTransport.Role())
 }
 
 // Start DTLS transport negotiation with the parameters of the remote DTLS transport.

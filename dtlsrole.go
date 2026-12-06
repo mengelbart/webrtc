@@ -95,3 +95,31 @@ func connectionRoleFromDtlsRole(d DTLSRole) sdp.ConnectionRole {
 		return sdp.ConnectionRole(0)
 	}
 }
+
+// resolveTLSRole returns the local client or server role of a DTLS or QUIC handshake.
+func resolveTLSRole(remoteRole, answeringRole DTLSRole, iceRole ICERole) DTLSRole {
+	// If remote has an explicit role use the inverse
+	switch remoteRole {
+	case DTLSRoleClient:
+		return DTLSRoleServer
+	case DTLSRoleServer:
+		return DTLSRoleClient
+	default:
+	}
+
+	// If SettingEngine has an explicit role
+	switch answeringRole {
+	case DTLSRoleServer:
+		return DTLSRoleServer
+	case DTLSRoleClient:
+		return DTLSRoleClient
+	default:
+	}
+
+	// Remote was auto and no explicit role was configured via SettingEngine
+	if iceRole == ICERoleControlling {
+		return DTLSRoleServer
+	}
+
+	return defaultDtlsRoleAnswer
+}
