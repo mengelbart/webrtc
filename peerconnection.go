@@ -1200,13 +1200,7 @@ func (pc *PeerConnection) SetLocalDescription(desc SessionDescription) error {
 		_ = setRTPTransceiverCurrentDirection(&desc, currentTransceivers, false)
 
 		// Senders on rejected sections have no negotiated codec to bind.
-		rejectedMIDs := make(map[string]bool)
-		for _, media := range desc.parsed.MediaDescriptions {
-			if _, bundleOnly := media.Attribute("bundle-only"); media.MediaName.Port.Value == 0 && !bundleOnly {
-				rejectedMIDs[getMidValue(media)] = true
-			}
-		}
-		if err := pc.startRTPSenders(currentTransceivers, rejectedMIDs); err != nil {
+		if err := pc.startRTPSenders(currentTransceivers, rejectedMIDs(desc.parsed)); err != nil {
 			return err
 		}
 		pc.configureRTPReceivers(haveLocalDescription, remoteDesc, currentTransceivers)
@@ -1455,7 +1449,7 @@ func (pc *PeerConnection) SetRemoteDescription(desc SessionDescription) error {
 	if isRenegotiation {
 		if weOffer {
 			_ = setRTPTransceiverCurrentDirection(&desc, currentTransceivers, true)
-			if err = pc.startRTPSenders(currentTransceivers, nil); err != nil {
+			if err = pc.startRTPSenders(currentTransceivers, rejectedRoQMIDs(desc.parsed)); err != nil {
 				return err
 			}
 			pc.configureRTPReceivers(true, &desc, currentTransceivers)
@@ -1496,7 +1490,7 @@ func (pc *PeerConnection) SetRemoteDescription(desc SessionDescription) error {
 	// the connection is actually established.
 	if weOffer {
 		_ = setRTPTransceiverCurrentDirection(&desc, currentTransceivers, true)
-		if err := pc.startRTPSenders(currentTransceivers, nil); err != nil {
+		if err := pc.startRTPSenders(currentTransceivers, rejectedRoQMIDs(desc.parsed)); err != nil {
 			return err
 		}
 
@@ -2008,6 +2002,30 @@ func (pc *PeerConnection) startRTPReceivers(remoteDesc *SessionDescription, curr
 			pc.startReceiver(incomingTrack, transceiver.Receiver())
 		}
 	}
+}
+
+// rejectedMIDs returns the MIDs of the media sections rejected by an answer.
+func rejectedMIDs(answer *sdp.SessionDescription) map[string]bool {
+	rejected := make(map[string]bool)
+	for _, media := range answer.MediaDescriptions {
+		if _, bundleOnly := media.Attribute("bundle-only"); media.MediaName.Port.Value == 0 && !bundleOnly {
+			rejected[getMidValue(media)] = true
+		}
+	}
+
+	return rejected
+}
+
+// rejectedRoQMIDs returns the MIDs of the RoQ media sections rejected by an answer.
+func rejectedRoQMIDs(answer *sdp.SessionDescription) map[string]bool {
+	rejected := rejectedMIDs(answer)
+	for _, media := range answer.MediaDescriptions {
+		if !isRoQProto(media.MediaName.Protos) {
+			delete(rejected, getMidValue(media))
+		}
+	}
+
+	return rejected
 }
 
 // startRTPSenders starts outbound RTP streams for the sections accepted by the local description.
