@@ -34,6 +34,17 @@ func MatchRange(lower, upper byte, buf []byte) bool {
 //              |                |
 //              |    [128..191] -+--> forward to RTP/RTCP
 //              +----------------+
+//
+// RFC9443 extends this with QUIC
+// https://www.rfc-editor.org/rfc/rfc9443
+//              +----------------+
+//              |     [64..127] -+--> forward to QUIC (short header)
+//              |                |
+//              |    [192..255] -+--> forward to QUIC (long header)
+//              +----------------+
+//
+// TURN channel data shares [64..79] with QUIC short headers but is consumed
+// by the ICE agent before it reaches the Mux.
 
 // MatchDTLS is a MatchFunc that accepts packets with the first byte in [20..63]
 // as defied in RFC7983.
@@ -64,4 +75,11 @@ func MatchSRTP(buf []byte) bool {
 // MatchSRTCP is a MatchFunc that only matches SRTCP and not SRTP.
 func MatchSRTCP(buf []byte) bool {
 	return MatchSRTPOrSRTCP(buf) && isRTCP(buf)
+}
+
+// MatchQUIC is a MatchFunc that accepts packets with the first byte in [64..127]
+// or [192..255] as defined in RFC9443. The QUIC bit must always be set, so the
+// QUIC stack must not grease it (RFC9287).
+func MatchQUIC(b []byte) bool {
+	return MatchRange(64, 127, b) || MatchRange(192, 255, b)
 }

@@ -233,6 +233,51 @@ func TestNonFatalDispatch(t *testing.T) {
 	require.NoError(t, out.Close())
 }
 
+func TestDispatchMixed(t *testing.T) {
+	lim := test.TimeOut(2 * time.Second)
+	defer lim.Stop()
+
+	ca, cb := net.Pipe()
+	mux := NewMux(Config{Conn: ca, BufferSize: testPipeBufferSize, LoggerFactory: logging.NewDefaultLoggerFactory()})
+
+	dtlsEndpoint := mux.NewEndpoint(MatchDTLS)
+	srtpEndpoint := mux.NewEndpoint(MatchSRTP)
+	srtcpEndpoint := mux.NewEndpoint(MatchSRTCP)
+	quicEndpoint := mux.NewEndpoint(MatchQUIC)
+
+	packets := []struct {
+		endpoint *Endpoint
+		data     []byte
+	}{
+		{dtlsEndpoint, []byte{22, 254, 253, 0}},
+		{quicEndpoint, []byte{0xc3, 0, 0, 0, 1}},
+		{srtpEndpoint, []byte{0x80, 96, 0, 1}},
+		{srtcpEndpoint, []byte{0x80, 200, 0, 6}},
+		{quicEndpoint, []byte{0x41, 1, 2, 3}},
+		{srtpEndpoint, []byte{0xbf, 0x7f, 0, 1}},
+		{quicEndpoint, []byte{0x7f, 0xff, 0xff, 0xff}},
+		{quicEndpoint, []byte{0xff, 0xff, 0xff, 0xff}},
+		{dtlsEndpoint, []byte{63, 0, 0, 0}},
+		{srtcpEndpoint, []byte{0x81, 223, 0, 7}},
+		{quicEndpoint, []byte{0x40, 0x80, 0x80, 0x80}},
+	}
+
+	for _, p := range packets {
+		_, err := cb.Write(p.data)
+		require.NoError(t, err)
+	}
+
+	buf := make([]byte, testPipeBufferSize)
+	for _, p := range packets {
+		n, err := p.endpoint.Read(buf)
+		require.NoError(t, err)
+		require.Equal(t, p.data, buf[:n])
+	}
+
+	require.NoError(t, mux.Close())
+	require.NoError(t, cb.Close())
+}
+
 func BenchmarkDispatch(b *testing.B) {
 	mux := &Mux{
 		endpoints: make(map[*Endpoint]MatchFunc),
