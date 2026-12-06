@@ -65,20 +65,20 @@ type DTLSTransport struct {
 }
 
 type simulcastStreamPair struct {
-	srtp  *srtp.ReadStreamSRTP
-	srtcp *srtp.ReadStreamSRTCP
+	rtp  rtpStreamReader
+	rtcp rtcpStreamReader
 }
 
 type streamsForSSRCResult struct {
-	rtpReadStream             *srtp.ReadStreamSRTP
+	rtpReadStream             rtpStreamReader
 	rtpInterceptor            interceptor.RTPReader
 	startRTPReaderImmediately bool
-	rtcpReadStream            *srtp.ReadStreamSRTCP
+	rtcpReadStream            rtcpStreamReader
 	rtcpInterceptor           interceptor.RTCPReader
 }
 
 type srtpRTPReader struct {
-	readStream *srtp.ReadStreamSRTP
+	readStream rtpStreamReader
 }
 
 func (r *srtpRTPReader) Read(in []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
@@ -327,6 +327,70 @@ func (t *DTLSTransport) getSRTCPSession() (*srtp.SessionSRTCP, error) {
 	}
 
 	return nil, errDtlsTransportNotStarted
+}
+
+func (t *DTLSTransport) ready() <-chan struct{} {
+	return t.srtpReady
+}
+
+func (t *DTLSTransport) want() error {
+	return t.wantSRTP()
+}
+
+func (t *DTLSTransport) openRTPWriteStream() (rtpStreamWriter, error) {
+	srtpSession, err := t.getSRTPSession()
+	if err != nil {
+		return nil, err
+	}
+
+	return srtpSession.OpenWriteStream()
+}
+
+func (t *DTLSTransport) openRTCPReadStream(ssrc SSRC) (rtcpStreamReader, error) {
+	srtcpSession, err := t.getSRTCPSession()
+	if err != nil {
+		return nil, err
+	}
+
+	return srtcpSession.OpenReadStream(uint32(ssrc))
+}
+
+func (t *DTLSTransport) acceptRTPStream() (rtpStreamReader, rtcpStreamReader, SSRC, error) {
+	srtpSession, err := t.getSRTPSession()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	srtcpSession, err := t.getSRTCPSession()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	srtpReadStream, ssrc, err := srtpSession.AcceptStream()
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	srtcpReadStream, err := srtcpSession.OpenReadStream(ssrc)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+
+	return srtpReadStream, srtcpReadStream, SSRC(ssrc), nil
+}
+
+func (t *DTLSTransport) acceptRTCPStream() (rtcpStreamReader, SSRC, error) {
+	srtcpSession, err := t.getSRTCPSession()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	stream, ssrc, err := srtcpSession.AcceptStream()
+	if err != nil {
+		return nil, 0, err
+	}
+
+	return stream, SSRC(ssrc), nil
 }
 
 func (t *DTLSTransport) role() DTLSRole {
@@ -734,8 +798,8 @@ func (t *DTLSTransport) Stop() error {
 	}
 
 	for i := range t.simulcastStreams {
-		closeErrs = append(closeErrs, t.simulcastStreams[i].srtp.Close())
-		closeErrs = append(closeErrs, t.simulcastStreams[i].srtcp.Close())
+		closeErrs = append(closeErrs, t.simulcastStreams[i].rtp.Close())
+		closeErrs = append(closeErrs, t.simulcastStreams[i].rtcp.Close())
 	}
 
 	if t.conn != nil {
@@ -766,10 +830,7 @@ func (t *DTLSTransport) ensureICEConn() error {
 
 // storeSimulcastStream keeps the streams so that Stop can close them.
 // It returns false if the transport has already stopped.
-func (t *DTLSTransport) storeSimulcastStream(
-	srtpReadStream *srtp.ReadStreamSRTP,
-	srtcpReadStream *srtp.ReadStreamSRTCP,
-) bool {
+func (t *DTLSTransport) storeSimulcastStream(rtpStream rtpStreamReader, rtcpStream rtcpStreamReader) bool {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
@@ -777,18 +838,18 @@ func (t *DTLSTransport) storeSimulcastStream(
 		return false
 	}
 
-	t.simulcastStreams = append(t.simulcastStreams, simulcastStreamPair{srtpReadStream, srtcpReadStream})
+	t.simulcastStreams = append(t.simulcastStreams, simulcastStreamPair{rtpStream, rtcpStream})
 
 	return true
 }
 
 // removeSimulcastStream forgets the streams after the RTPReceiver that used them has closed them.
-func (t *DTLSTransport) removeSimulcastStream(srtpReadStream *srtp.ReadStreamSRTP) {
+func (t *DTLSTransport) removeSimulcastStream(rtpStream rtpStreamReader) {
 	t.lock.Lock()
 	defer t.lock.Unlock()
 
 	t.simulcastStreams = slices.DeleteFunc(t.simulcastStreams, func(pair simulcastStreamPair) bool {
-		return pair.srtp == srtpReadStream
+		return pair.rtp == rtpStream
 	})
 }
 

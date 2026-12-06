@@ -18,7 +18,6 @@ import (
 	"github.com/pion/interceptor/pkg/stats"
 	"github.com/pion/logging"
 	"github.com/pion/rtcp"
-	"github.com/pion/srtp/v3"
 	"github.com/pion/webrtc/v4/internal/util"
 )
 
@@ -29,19 +28,19 @@ type trackStreams struct {
 
 	streamInfo, repairStreamInfo *interceptor.StreamInfo
 
-	rtpReadStream  *srtp.ReadStreamSRTP
+	rtpReadStream  rtpStreamReader
 	rtpInterceptor interceptor.RTPReader
 
-	rtcpReadStream  *srtp.ReadStreamSRTCP
+	rtcpReadStream  rtcpStreamReader
 	rtcpInterceptor interceptor.RTCPReader
 
-	repairReadStream             *srtp.ReadStreamSRTP
+	repairReadStream             rtpStreamReader
 	repairInterceptor            interceptor.RTPReader
 	repairStreamChannel          chan rtxPacketWithAttributes
 	repairReaderStarted          bool
 	startRepairReaderImmediately bool
 
-	repairRtcpReadStream  *srtp.ReadStreamSRTCP
+	repairRtcpReadStream  rtcpStreamReader
 	repairRtcpInterceptor interceptor.RTCPReader
 }
 
@@ -62,7 +61,7 @@ func (p *rtxPacketWithAttributes) release() {
 // RTPReceiver allows an application to inspect the receipt of a TrackRemote.
 type RTPReceiver struct {
 	kind      RTPCodecType
-	transport *DTLSTransport
+	transport rtpTransport
 
 	tracks []trackStreams
 
@@ -112,7 +111,9 @@ func (r *RTPReceiver) Transport() *DTLSTransport {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	return r.transport
+	dtlsTransport, _ := r.transport.(*DTLSTransport)
+
+	return dtlsTransport
 }
 
 func (r *RTPReceiver) getParameters() RTPParameters {
@@ -575,10 +576,10 @@ func (r *RTPReceiver) receiveForRid(
 	rid string,
 	params RTPParameters,
 	streamInfo *interceptor.StreamInfo,
-	rtpReadStream *srtp.ReadStreamSRTP,
+	rtpReadStream rtpStreamReader,
 	rtpInterceptor interceptor.RTPReader,
 	startImmediately bool,
-	rtcpReadStream *srtp.ReadStreamSRTCP,
+	rtcpReadStream rtcpStreamReader,
 	rtcpInterceptor interceptor.RTCPReader,
 	peekedPackets []*peekedPacket,
 ) (*TrackRemote, error) {
@@ -619,10 +620,10 @@ func (r *RTPReceiver) receiveForRtx(
 	ssrc SSRC,
 	rsid string,
 	streamInfo *interceptor.StreamInfo,
-	rtpReadStream *srtp.ReadStreamSRTP,
+	rtpReadStream rtpStreamReader,
 	rtpInterceptor interceptor.RTPReader,
 	startImmediately bool,
-	rtcpReadStream *srtp.ReadStreamSRTCP,
+	rtcpReadStream rtcpStreamReader,
 	rtcpInterceptor interceptor.RTCPReader,
 ) error {
 	r.mu.Lock()
@@ -645,10 +646,10 @@ func (r *RTPReceiver) receiveForRtxInternal(
 	ssrc SSRC,
 	rsid string,
 	streamInfo *interceptor.StreamInfo,
-	rtpReadStream *srtp.ReadStreamSRTP,
+	rtpReadStream rtpStreamReader,
 	rtpInterceptor interceptor.RTPReader,
 	startImmediately bool,
-	rtcpReadStream *srtp.ReadStreamSRTCP,
+	rtcpReadStream rtcpStreamReader,
 	rtcpInterceptor interceptor.RTCPReader,
 ) error {
 	if r.haveClosed() {

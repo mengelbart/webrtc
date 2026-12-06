@@ -21,7 +21,7 @@ import (
 type trackEncoding struct {
 	track TrackLocal
 
-	srtpStream *srtpWriterFuture
+	rtpStream *rtpWriterFuture
 
 	rtcpInterceptor interceptor.RTCPReader
 	streamInfo      interceptor.StreamInfo
@@ -35,7 +35,7 @@ type trackEncoding struct {
 type RTPSender struct {
 	trackEncodings []*trackEncoding
 
-	transport *DTLSTransport
+	transport rtpTransport
 
 	payloadType PayloadType
 	kind        RTPCodecType
@@ -108,7 +108,9 @@ func (r *RTPSender) Transport() *DTLSTransport {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	return r.transport
+	dtlsTransport, _ := r.transport.(*DTLSTransport)
+
+	return dtlsTransport
 }
 
 // GetParameters describes the current configuration for the encoding and
@@ -320,21 +322,21 @@ func (r *RTPSender) Send(parameters RTPSendParameters) error {
 
 	for idx := range r.trackEncodings {
 		trackEncoding := r.trackEncodings[idx]
-		srtpStream := &srtpWriterFuture{ssrc: parameters.Encodings[idx].SSRC, rtpSender: r}
+		rtpStream := &rtpWriterFuture{ssrc: parameters.Encodings[idx].SSRC, rtpSender: r}
 		writeStream := &interceptorToTrackLocalWriter{}
 		rtpParameters := r.api.mediaEngine.getRTPParametersByKind(
 			trackEncoding.track.Kind(),
 			[]RTPTransceiverDirection{RTPTransceiverDirectionSendonly},
 		)
 
-		trackEncoding.srtpStream = srtpStream
+		trackEncoding.rtpStream = rtpStream
 		trackEncoding.ssrc = parameters.Encodings[idx].SSRC
 		trackEncoding.ssrcRTX = parameters.Encodings[idx].RTX.SSRC
 		trackEncoding.ssrcFEC = parameters.Encodings[idx].FEC.SSRC
 		trackEncoding.rtcpInterceptor = r.api.interceptor.BindRTCPReader(
 			interceptor.RTCPReaderFunc(
 				func(in []byte, a interceptor.Attributes) (n int, attributes interceptor.Attributes, err error) {
-					n, err = trackEncoding.srtpStream.Read(in)
+					n, err = trackEncoding.rtpStream.Read(in)
 
 					return n, a, err
 				},
@@ -371,7 +373,7 @@ func (r *RTPSender) Send(parameters RTPSendParameters) error {
 		rtpInterceptor := r.api.interceptor.BindLocalStream(
 			&trackEncoding.streamInfo,
 			interceptor.RTPWriterFunc(func(header *rtp.Header, payload []byte, _ interceptor.Attributes) (int, error) {
-				return srtpStream.WriteRTP(header, payload)
+				return rtpStream.WriteRTP(header, payload)
 			}),
 		)
 
@@ -407,8 +409,8 @@ func (r *RTPSender) Stop() error {
 	errs := []error{}
 	for _, trackEncoding := range r.trackEncodings {
 		r.api.interceptor.UnbindLocalStream(&trackEncoding.streamInfo)
-		if trackEncoding.srtpStream != nil {
-			errs = append(errs, trackEncoding.srtpStream.Close())
+		if trackEncoding.rtpStream != nil {
+			errs = append(errs, trackEncoding.rtpStream.Close())
 		}
 	}
 
@@ -478,11 +480,11 @@ func (r *RTPSender) ReadSimulcastRTCP(rid string) ([]rtcp.Packet, interceptor.At
 // SetReadDeadline sets the deadline for the Read operation.
 // Setting to zero means no deadline.
 func (r *RTPSender) SetReadDeadline(t time.Time) error {
-	if r.trackEncodings[0].srtpStream == nil {
+	if r.trackEncodings[0].rtpStream == nil {
 		return errRTPSenderSendNotCalled
 	}
 
-	return r.trackEncodings[0].srtpStream.SetReadDeadline(t)
+	return r.trackEncodings[0].rtpStream.SetReadDeadline(t)
 }
 
 // SetReadDeadlineSimulcast sets the max amount of time the RTCP stream for a given rid
@@ -491,7 +493,7 @@ func (r *RTPSender) SetReadDeadlineSimulcast(deadline time.Time, rid string) err
 	r.mu.RLock()
 	for _, t := range r.trackEncodings {
 		if t.track != nil && t.track.RID() == rid {
-			stream := t.srtpStream
+			stream := t.rtpStream
 			r.mu.RUnlock()
 
 			if stream == nil {

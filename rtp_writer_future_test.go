@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newSWFStopClosed() *srtpWriterFuture {
+func newSWFStopClosed() *rtpWriterFuture {
 	stop := make(chan struct{})
 	close(stop)
 
@@ -28,13 +28,13 @@ func newSWFStopClosed() *srtpWriterFuture {
 		transport:  tr,
 	}
 
-	return &srtpWriterFuture{
+	return &rtpWriterFuture{
 		ssrc:      1234,
 		rtpSender: sender,
 	}
 }
 
-func newSWFReadyButNoSessions() *srtpWriterFuture {
+func newSWFReadyButNoSessions() *rtpWriterFuture {
 	tr := &DTLSTransport{
 		srtpReady: make(chan struct{}),
 	}
@@ -45,13 +45,13 @@ func newSWFReadyButNoSessions() *srtpWriterFuture {
 		transport:  tr,
 	}
 
-	return &srtpWriterFuture{
+	return &rtpWriterFuture{
 		ssrc:      5678,
 		rtpSender: sender,
 	}
 }
 
-func TestSRTPWriterFuture_Errors_WhenStopCalled(t *testing.T) {
+func TestRTPWriterFuture_Errors_WhenStopCalled(t *testing.T) {
 	swf := newSWFStopClosed()
 
 	n, err := swf.WriteRTP(&rtp.Header{}, []byte("x"))
@@ -71,7 +71,7 @@ func TestSRTPWriterFuture_Errors_WhenStopCalled(t *testing.T) {
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
-func TestSRTPWriterFuture_Errors_WhenClosedFlagSet(t *testing.T) {
+func TestRTPWriterFuture_Errors_WhenClosedFlagSet(t *testing.T) {
 	tr := &DTLSTransport{srtpReady: make(chan struct{})}
 	close(tr.srtpReady)
 
@@ -80,7 +80,7 @@ func TestSRTPWriterFuture_Errors_WhenClosedFlagSet(t *testing.T) {
 		transport:  tr,
 	}
 
-	swf := &srtpWriterFuture{
+	swf := &rtpWriterFuture{
 		ssrc:      42,
 		rtpSender: sender,
 		closed:    true,
@@ -99,7 +99,7 @@ func TestSRTPWriterFuture_Errors_WhenClosedFlagSet(t *testing.T) {
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
-func TestSRTPWriterFuture_Errors_WhenSessionsUnavailable(t *testing.T) {
+func TestRTPWriterFuture_Errors_WhenSessionsUnavailable(t *testing.T) {
 	swf := newSWFReadyButNoSessions()
 
 	n, err := swf.WriteRTP(&rtp.Header{}, nil)
@@ -118,12 +118,12 @@ func TestSRTPWriterFuture_Errors_WhenSessionsUnavailable(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestSRTPWriterFuture_Close_AlreadyClosed(t *testing.T) {
-	s := &srtpWriterFuture{
+func TestRTPWriterFuture_Close_AlreadyClosed(t *testing.T) {
+	s := &rtpWriterFuture{
 		closed: true,
 	}
-	s.rtcpReadStream.Store(&srtp.ReadStreamSRTCP{})
+	s.streams.Store(&rtpWriterStreams{rtcpReadStream: &srtp.ReadStreamSRTCP{}})
 
 	err := s.Close()
-	assert.NoError(t, err, "Close on an already-closed srtpWriterFuture should return nil")
+	assert.NoError(t, err, "Close on an already-closed rtpWriterFuture should return nil")
 }

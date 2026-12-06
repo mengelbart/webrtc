@@ -2177,7 +2177,11 @@ func (pc *PeerConnection) handleNonMediaBandwidthProbe() {
 	}
 }
 
-func (pc *PeerConnection) handleIncomingSSRC(rtpStream *srtp.ReadStreamSRTP, ssrc SSRC) error { //nolint:cyclop,lll
+func (pc *PeerConnection) handleIncomingSSRC( //nolint:cyclop
+	transport rtpTransport,
+	rtpStream rtpStreamReader,
+	ssrc SSRC,
+) error {
 	remoteDescription := pc.RemoteDescription()
 	if remoteDescription == nil {
 		return errPeerConnRemoteDescriptionNil
@@ -2269,7 +2273,7 @@ func (pc *PeerConnection) handleIncomingSSRC(rtpStream *srtp.ReadStreamSRTP, ssr
 		params.Codecs[0].RTPCodecCapability,
 		params.HeaderExtensions,
 	)
-	result, err := pc.dtlsTransport.streamsForSSRC(ssrc, streamInfo)
+	result, err := transport.streamsForSSRC(ssrc, streamInfo)
 	if err != nil {
 		return err
 	}
@@ -2389,48 +2393,26 @@ func (pc *PeerConnection) handleIncomingSSRC(rtpStream *srtp.ReadStreamSRTP, ssr
 }
 
 // undeclaredMediaProcessor handles RTP/RTCP packets that don't match any a:ssrc lines.
-func (pc *PeerConnection) undeclaredMediaProcessor() {
-	go pc.undeclaredRTPMediaProcessor()
-	go pc.undeclaredRTCPMediaProcessor()
+func (pc *PeerConnection) undeclaredMediaProcessor(transport rtpTransport) {
+	go pc.undeclaredRTPMediaProcessor(transport)
+	go pc.undeclaredRTCPMediaProcessor(transport)
 }
 
-func (pc *PeerConnection) undeclaredRTPMediaProcessor() { //nolint:cyclop
+func (pc *PeerConnection) undeclaredRTPMediaProcessor(transport rtpTransport) {
 	var simulcastRoutineCount uint64
 	for {
-		srtpSession, err := pc.dtlsTransport.getSRTPSession()
-		if err != nil {
-			pc.log.Warnf("undeclaredMediaProcessor failed to open SrtpSession: %v", err)
-
-			return
-		}
-
-		srtcpSession, err := pc.dtlsTransport.getSRTCPSession()
-		if err != nil {
-			pc.log.Warnf("undeclaredMediaProcessor failed to open SrtcpSession: %v", err)
-
-			return
-		}
-
-		srtpReadStream, ssrc, err := srtpSession.AcceptStream()
+		rtpReadStream, rtcpReadStream, ssrc, err := transport.acceptRTPStream()
 		if err != nil {
 			pc.log.Warnf("Failed to accept RTP %v", err)
 
 			return
 		}
 
-		// open accompanying srtcp stream
-		srtcpReadStream, err := srtcpSession.OpenReadStream(ssrc)
-		if err != nil {
-			pc.log.Warnf("Failed to open RTCP stream for %d: %v", ssrc, err)
-
-			return
-		}
-
-		if pc.isClosed.Load() || !pc.dtlsTransport.storeSimulcastStream(srtpReadStream, srtcpReadStream) {
-			if err = srtpReadStream.Close(); err != nil {
+		if pc.isClosed.Load() || !transport.storeSimulcastStream(rtpReadStream, rtcpReadStream) {
+			if err = rtpReadStream.Close(); err != nil {
 				pc.log.Warnf("Failed to close RTP stream %v", err)
 			}
-			if err = srtcpReadStream.Close(); err != nil {
+			if err = rtcpReadStream.Close(); err != nil {
 				pc.log.Warnf("Failed to close RTCP stream %v", err)
 			}
 
@@ -2450,31 +2432,24 @@ func (pc *PeerConnection) undeclaredRTPMediaProcessor() { //nolint:cyclop
 			continue
 		}
 
-		go func(rtpStream *srtp.ReadStreamSRTP, ssrc SSRC) {
-			if err := pc.handleIncomingSSRC(rtpStream, ssrc); err != nil {
+		go func(rtpStream rtpStreamReader, ssrc SSRC) {
+			if err := pc.handleIncomingSSRC(transport, rtpStream, ssrc); err != nil {
 				pc.log.Errorf(incomingUnhandledRTPSsrc, ssrc, err)
 			}
 			atomic.AddUint64(&simulcastRoutineCount, ^uint64(0))
-		}(srtpReadStream, SSRC(ssrc))
+		}(rtpReadStream, ssrc)
 	}
 }
 
-func (pc *PeerConnection) undeclaredRTCPMediaProcessor() {
-	var unhandledStreams []*srtp.ReadStreamSRTCP
+func (pc *PeerConnection) undeclaredRTCPMediaProcessor(transport rtpTransport) {
+	var unhandledStreams []rtcpStreamReader
 	defer func() {
 		for _, s := range unhandledStreams {
 			_ = s.Close()
 		}
 	}()
 	for {
-		srtcpSession, err := pc.dtlsTransport.getSRTCPSession()
-		if err != nil {
-			pc.log.Warnf("undeclaredMediaProcessor failed to open SrtcpSession: %v", err)
-
-			return
-		}
-
-		stream, ssrc, err := srtcpSession.AcceptStream()
+		stream, ssrc, err := transport.acceptRTCPStream()
 		if err != nil {
 			pc.log.Warnf("Failed to accept RTCP %v", err)
 
@@ -2906,7 +2881,12 @@ func (pc *PeerConnection) WriteRTCP(pkts []rtcp.Packet) error {
 }
 
 func (pc *PeerConnection) writeRTCP(pkts []rtcp.Packet, _ interceptor.Attributes) (int, error) {
-	return pc.dtlsTransport.WriteRTCP(pkts)
+	return pc.mediaTransport().WriteRTCP(pkts)
+}
+
+// mediaTransport returns the transport that carries RTP and RTCP.
+func (pc *PeerConnection) mediaTransport() rtpTransport {
+	return pc.dtlsTransport
 }
 
 // Close ends the PeerConnection.
@@ -3279,11 +3259,12 @@ func (pc *PeerConnection) startRTP(
 	// SRTP and the undeclared media processors serve audio and video only, so
 	// a connection with only data channels does without their goroutines.
 	if hasMedia(remoteDesc, currentTransceivers) {
-		if err := pc.dtlsTransport.wantSRTP(); err != nil {
+		transport := pc.mediaTransport()
+		if err := transport.want(); err != nil {
 			pc.log.Warnf("Failed to start SRTP: %s", err)
 		}
 		if pc.undeclaredStarted.CompareAndSwap(false, true) {
-			pc.undeclaredMediaProcessor()
+			pc.undeclaredMediaProcessor(transport)
 		}
 	}
 
