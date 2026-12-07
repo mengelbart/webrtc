@@ -42,6 +42,9 @@ const (
 
 	outboundMTU = 1200
 
+	// rtpHeaderSize is the size of an RTP header without CSRCs and extensions.
+	rtpHeaderSize = 12
+
 	sctpOutboundMTU = 1191
 
 	rtpPayloadTypeBitmask = 0x7F

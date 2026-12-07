@@ -114,6 +114,30 @@ func (api *API) newRTPReceiver(kind RTPCodecType, transport rtpTransport) *RTPRe
 	return rtpReceiver
 }
 
+// setTransport replaces the transport of a receiver that has not started receiving.
+func (r *RTPReceiver) setTransport(transport rtpTransport) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	select {
+	case <-r.received:
+	default:
+		r.transport = transport
+	}
+}
+
+// transportForSSRC returns the receiver's transport if one of its tracks receives media or RTX with ssrc.
+func (r *RTPReceiver) transportForSSRC(ssrc SSRC) (rtpTransport, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for i := range r.tracks {
+		if track := r.tracks[i].track; track != nil && (track.SSRC() == ssrc || track.RtxSSRC() == ssrc) {
+			return r.transport, true
+		}
+	}
+
+	return nil, false
+}
+
 func (r *RTPReceiver) setRTPTransceiver(tr *RTPTransceiver) {
 	r.tr.Store(tr)
 }

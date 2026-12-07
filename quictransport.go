@@ -33,6 +33,8 @@ type QUICTransport struct {
 	state             QUICTransportState
 
 	onStateChangeHandler func(QUICTransportState)
+	// internalOnStateChangeHandler lets the PeerConnection follow state changes next to the user's handler.
+	internalOnStateChangeHandler func(QUICTransportState)
 
 	cancelStart context.CancelFunc
 	packetConn  *mux.PacketConn
@@ -95,10 +97,17 @@ func (t *QUICTransport) OnStateChange(f func(QUICTransportState)) {
 func (t *QUICTransport) onStateChange(state QUICTransportState) {
 	t.lock.RLock()
 	handler := t.onStateChangeHandler
+	internalHandler := t.internalOnStateChangeHandler
 	current := t.state
 	t.lock.RUnlock()
 
-	if handler != nil && current == state {
+	if current != state {
+		return
+	}
+	if internalHandler != nil {
+		internalHandler(state)
+	}
+	if handler != nil {
 		handler(state)
 	}
 }

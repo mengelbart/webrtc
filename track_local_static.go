@@ -22,6 +22,7 @@ type trackBinding struct {
 	ssrc, ssrcRTX, ssrcFEC      SSRC
 	payloadType, payloadTypeRTX PayloadType
 	writeStream                 TrackLocalWriter
+	maxRTPPacketSize            func() int
 }
 
 // TrackLocalStaticRTP  is a TrackLocal that has a pre-set codec and accepts RTP Packets.
@@ -96,7 +97,7 @@ func (s *TrackLocalStaticRTP) Bind(trackContext TrackLocalContext) (RTPCodecPara
 		parameters,
 		trackContext.CodecParameters(),
 	); matchType != codecMatchNone {
-		s.bindings = append(s.bindings, trackBinding{
+		binding := trackBinding{
 			ssrc:           trackContext.SSRC(),
 			ssrcRTX:        trackContext.SSRCRetransmission(),
 			ssrcFEC:        trackContext.SSRCForwardErrorCorrection(),
@@ -104,7 +105,11 @@ func (s *TrackLocalStaticRTP) Bind(trackContext TrackLocalContext) (RTPCodecPara
 			payloadTypeRTX: findRTXPayloadType(codec.PayloadType, trackContext.CodecParameters()),
 			writeStream:    trackContext.WriteStream(),
 			id:             trackContext.ID(),
-		})
+		}
+		if base, ok := trackContext.(*baseTrackLocalContext); ok {
+			binding.maxRTPPacketSize = base.maxRTPPacketSize
+		}
+		s.bindings = append(s.bindings, binding)
 
 		return codec, nil
 	}
@@ -324,7 +329,7 @@ func (s *TrackLocalStaticSample) Bind(t TrackLocalContext) (RTPCodecParameters, 
 
 	s.packetizer = rtp.NewPacketizerWithOptions(
 		outboundMTU,
-		payloader,
+		&sizeLimitedPayloader{Payloader: payloader, maxRTPPacketSize: s.rtpTrack.maxRTPPacketSize},
 		s.sequencer,
 		codec.ClockRate,
 		options...,
@@ -413,4 +418,36 @@ func (s *TrackLocalStaticSample) GeneratePadding(samples uint32) error {
 	}
 
 	return util.FlattenErrs(writeErrs)
+}
+
+// maxRTPPacketSize returns the smallest RTP packet size limit of the bound transports, 0 if none has a limit.
+func (s *TrackLocalStaticRTP) maxRTPPacketSize() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	size := 0
+	for _, b := range s.bindings {
+		if b.maxRTPPacketSize == nil {
+			continue
+		}
+		if limit := b.maxRTPPacketSize(); limit > 0 && (size == 0 || limit < size) {
+			size = limit
+		}
+	}
+
+	return size
+}
+
+// sizeLimitedPayloader lowers the packetizer's MTU to the packet size limit of the bound transports.
+type sizeLimitedPayloader struct {
+	rtp.Payloader
+	maxRTPPacketSize func() int
+}
+
+func (p *sizeLimitedPayloader) Payload(mtu uint16, payload []byte) [][]byte {
+	if limit := p.maxRTPPacketSize() - rtpHeaderSize; limit > 0 && limit < int(mtu) {
+		mtu = uint16(limit) //nolint:gosec // G115, limit < mtu
+	}
+
+	return p.Payloader.Payload(mtu, payload)
 }

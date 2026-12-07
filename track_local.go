@@ -54,6 +54,8 @@ type baseTrackLocalContext struct {
 	ssrc, ssrcRTX, ssrcFEC SSRC
 	writeStream            TrackLocalWriter
 	rtcpInterceptor        interceptor.RTCPReader
+	// maxRTPPacketSize returns the transport's RTP packet size limit, nil if it has none.
+	maxRTPPacketSize func() int
 }
 
 // CodecParameters returns the negotiated RTPCodecParameters. These are the codecs supported by both

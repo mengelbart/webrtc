@@ -140,6 +140,38 @@ func (r *RTPSender) RoQFlow() *RoQFlow {
 	return nil
 }
 
+// setTransport replaces the transport of a sender that has not started sending.
+func (r *RTPSender) setTransport(transport rtpTransport) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.hasSent() {
+		r.transport = transport
+	}
+}
+
+// transportForSSRC returns the sender's transport if it sends media, RTX or FEC with ssrc.
+func (r *RTPSender) transportForSSRC(ssrc SSRC) (rtpTransport, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, e := range r.trackEncodings {
+		if e.ssrc == ssrc || e.ssrcRTX == ssrc || e.ssrcFEC == ssrc {
+			return r.transport, true
+		}
+	}
+
+	return nil, false
+}
+
+// maxRTPPacketSize returns the RTP packet size limit of the sender's transport,
+// or nil if it has no limit of its own. The caller holds r.mu.
+func (r *RTPSender) maxRTPPacketSize() func() int {
+	if flow, ok := r.transport.(*roqFlowTransport); ok {
+		return flow.maxRTPPacketSize
+	}
+
+	return nil
+}
+
 // GetParameters describes the current configuration for the encoding and
 // transmission of media on the sender's track.
 func (r *RTPSender) GetParameters() RTPSendParameters {
@@ -370,13 +402,14 @@ func (r *RTPSender) Send(parameters RTPSendParameters) error {
 			),
 		)
 		trackEncoding.context = &baseTrackLocalContext{
-			id:              r.id,
-			params:          rtpParameters,
-			ssrc:            parameters.Encodings[idx].SSRC,
-			ssrcFEC:         parameters.Encodings[idx].FEC.SSRC,
-			ssrcRTX:         parameters.Encodings[idx].RTX.SSRC,
-			writeStream:     writeStream,
-			rtcpInterceptor: trackEncoding.rtcpInterceptor,
+			id:               r.id,
+			params:           rtpParameters,
+			ssrc:             parameters.Encodings[idx].SSRC,
+			ssrcFEC:          parameters.Encodings[idx].FEC.SSRC,
+			ssrcRTX:          parameters.Encodings[idx].RTX.SSRC,
+			writeStream:      writeStream,
+			rtcpInterceptor:  trackEncoding.rtcpInterceptor,
+			maxRTPPacketSize: r.maxRTPPacketSize(),
 		}
 
 		codec, err := trackEncoding.track.Bind(trackEncoding.context)

@@ -82,6 +82,11 @@ type PeerConnection struct {
 	roqFlowIDs       map[string]uint64
 	roqBundleFlowID  uint64
 	roqTLSID         string
+	// roqUndeclaredFlows are the RoQ flows whose undeclared media processors run, guarded by mu.
+	roqUndeclaredFlows map[uint64]struct{}
+	// dtlsParameters are the remote DTLS parameters, kept to start DTLS for data channels
+	// negotiated next to RTP over QUIC. Guarded by mu.
+	dtlsParameters DTLSParameters
 
 	onSignalingStateChangeHandler     func(SignalingState)
 	onICEConnectionStateChangeHandler atomic.Value // func(ICEConnectionState)
@@ -93,6 +98,7 @@ type PeerConnection struct {
 	iceGatherer   *ICEGatherer
 	iceTransport  *ICETransport
 	dtlsTransport *DTLSTransport
+	quicTransport *QUICTransport // nil unless RTP over QUIC is enabled
 	sctpTransport *SCTPTransport
 
 	// A reference to the associated API state used by this connection
@@ -188,12 +194,10 @@ func (api *API) NewPeerConnection(configuration Configuration) (*PeerConnection,
 	iceTransport := pc.createICETransport()
 	pc.iceTransport = iceTransport
 
-	// Create the DTLS transport
-	dtlsTransport, err := pc.api.NewDTLSTransport(pc.iceTransport, pc.configuration.Certificates)
-	if err != nil {
+	// Create the DTLS transport, and the QUIC transport if RTP over QUIC is enabled
+	if err = pc.initSecureTransports(); err != nil {
 		return nil, err
 	}
-	pc.dtlsTransport = dtlsTransport
 
 	// Create the SCTP transport
 	pc.sctpTransport = pc.api.NewSCTPTransport(pc.dtlsTransport)
@@ -922,7 +926,7 @@ func (pc *PeerConnection) createICETransport() *ICETransport {
 			return
 		}
 		pc.onICEConnectionStateChange(cs)
-		pc.updateConnectionState(cs, pc.dtlsTransport.State())
+		pc.updateConnectionState(cs, pc.secureTransportState())
 	})
 
 	return transport
@@ -1743,6 +1747,11 @@ func (pc *PeerConnection) configureReceiver(incoming trackDetails, receiver *RTP
 }
 
 func (pc *PeerConnection) startReceiver(incoming trackDetails, receiver *RTPReceiver) {
+	if err := pc.bindReceiverTransport(incoming.mid, receiver); err != nil {
+		pc.log.Warnf("RTPReceiver has no transport for mid %q: %s", incoming.mid, err)
+
+		return
+	}
 	if err := receiver.startReceive(trackDetailsToRTPReceiveParameters(&incoming)); err != nil {
 		pc.log.Warnf("RTPReceiver Receive failed %s", err)
 
@@ -2037,8 +2046,10 @@ func (pc *PeerConnection) startRTPSenders(currentTransceivers []*RTPTransceiver,
 
 		if sender := transceiver.Sender(); sender != nil && sender.isNegotiated() && !sender.hasSent() &&
 			!sender.hasStopped() {
-			err := sender.Send(sender.GetParameters())
-			if err != nil {
+			if err := pc.bindSenderTransport(transceiver, sender); err != nil {
+				return err
+			}
+			if err := sender.Send(sender.GetParameters()); err != nil {
 				return err
 			}
 		}
@@ -2093,6 +2104,7 @@ func (pc *PeerConnection) handleUndeclaredSSRC(
 	}
 
 	incoming := trackDetails{
+		mid:      getMidValue(mediaSection),
 		ssrcs:    []SSRC{ssrc},
 		kind:     RTPCodecTypeVideo,
 		streamID: streamID,
@@ -2150,15 +2162,9 @@ func (pc *PeerConnection) findMediaSectionByPayloadType(
 
 // Chrome sends probing traffic on SSRC 0. This reads the packets to ensure that we properly
 // generate TWCC reports for it. Since this isn't actually media we don't pass this to the user.
-func (pc *PeerConnection) handleNonMediaBandwidthProbe() {
-	nonMediaBandwidthProbe, err := pc.api.NewRTPReceiver(RTPCodecTypeVideo, pc.dtlsTransport)
-	if err != nil {
-		pc.log.Errorf("handleNonMediaBandwidthProbe failed to create RTPReceiver: %v", err)
-
-		return
-	}
-
-	if err = nonMediaBandwidthProbe.Receive(RTPReceiveParameters{
+func (pc *PeerConnection) handleNonMediaBandwidthProbe(transport rtpTransport) {
+	nonMediaBandwidthProbe := pc.api.newRTPReceiver(RTPCodecTypeVideo, transport)
+	if err := nonMediaBandwidthProbe.Receive(RTPReceiveParameters{
 		Encodings: []RTPDecodingParameters{{RTPCodingParameters: RTPCodingParameters{}}},
 	}); err != nil {
 		pc.log.Errorf("handleNonMediaBandwidthProbe failed to start RTPReceiver: %v", err)
@@ -2169,7 +2175,7 @@ func (pc *PeerConnection) handleNonMediaBandwidthProbe() {
 	pc.nonMediaBandwidthProbe.Store(nonMediaBandwidthProbe)
 	b := make([]byte, pc.api.settingEngine.getReceiveMTU())
 	for {
-		if _, _, err = nonMediaBandwidthProbe.readRTP(b, nonMediaBandwidthProbe.Track()); err != nil {
+		if _, _, err := nonMediaBandwidthProbe.readRTP(b, nonMediaBandwidthProbe.Track()); err != nil {
 			pc.log.Tracef("handleNonMediaBandwidthProbe read exiting: %v", err)
 
 			return
@@ -2420,7 +2426,7 @@ func (pc *PeerConnection) undeclaredRTPMediaProcessor(transport rtpTransport) {
 		}
 
 		if ssrc == 0 {
-			go pc.handleNonMediaBandwidthProbe()
+			go pc.handleNonMediaBandwidthProbe(transport)
 
 			continue
 		}
@@ -2881,12 +2887,11 @@ func (pc *PeerConnection) WriteRTCP(pkts []rtcp.Packet) error {
 }
 
 func (pc *PeerConnection) writeRTCP(pkts []rtcp.Packet, _ interceptor.Attributes) (int, error) {
-	return pc.mediaTransport().WriteRTCP(pkts)
-}
+	if !pc.mediaOverQUIC() {
+		return pc.dtlsTransport.WriteRTCP(pkts)
+	}
 
-// mediaTransport returns the transport that carries RTP and RTCP.
-func (pc *PeerConnection) mediaTransport() rtpTransport {
-	return pc.dtlsTransport
+	return pc.writeRTCPPerTransport(pkts)
 }
 
 // Close ends the PeerConnection.
@@ -3005,6 +3010,9 @@ func (pc *PeerConnection) close(shouldGracefullyClose bool) error { //nolint:cyc
 
 	// https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close (step #7)
 	closeErrs = append(closeErrs, pc.dtlsTransport.Stop())
+	if pc.quicTransport != nil {
+		closeErrs = append(closeErrs, pc.quicTransport.Stop())
+	}
 
 	// https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close (step #8, #9, #10)
 	if pc.iceTransport != nil && !shouldGracefullyClose {
@@ -3013,7 +3021,7 @@ func (pc *PeerConnection) close(shouldGracefullyClose bool) error { //nolint:cyc
 	}
 
 	// https://www.w3.org/TR/webrtc/#dom-rtcpeerconnection-close (step #11)
-	pc.updateConnectionState(pc.ICEConnectionState(), pc.dtlsTransport.State())
+	pc.updateConnectionState(pc.ICEConnectionState(), pc.secureTransportState())
 
 	closeErrs = append(closeErrs, doGracefulCloseOps()...)
 
@@ -3223,6 +3231,53 @@ func (pc *PeerConnection) startTransports(
 		return
 	}
 
+	dtlsParameters := DTLSParameters{
+		Role:         dtlsRole,
+		Fingerprints: []DTLSFingerprint{{Algorithm: fingerprintHash, Value: fingerprint}},
+	}
+	pc.mu.Lock()
+	pc.dtlsParameters = dtlsParameters
+	pc.mu.Unlock()
+
+	if pc.mediaOverQUIC() {
+		pc.startQUICTransports(dtlsParameters, localCryptexMode, remoteCryptexMode)
+
+		return
+	}
+
+	pc.startDTLSTransport(dtlsParameters, localCryptexMode, remoteCryptexMode)
+}
+
+// startQUICTransports starts the QUIC transport for media and, if data channels are negotiated, DTLS next to it.
+func (pc *PeerConnection) startQUICTransports(
+	dtlsParameters DTLSParameters,
+	localCryptexMode, remoteCryptexMode srtp.CryptexMode,
+) {
+	var dtlsDone chan struct{}
+	if remoteDesc := pc.RemoteDescription(); remoteDesc != nil && negotiatedDataChannel(remoteDesc) != nil {
+		dtlsDone = make(chan struct{})
+		go func() {
+			defer close(dtlsDone)
+			pc.startDTLSTransport(dtlsParameters, localCryptexMode, remoteCryptexMode)
+		}()
+	}
+
+	err := pc.quicTransport.Start(QUICParameters(dtlsParameters))
+	pc.updateConnectionState(pc.ICEConnectionState(), pc.secureTransportState())
+	if err != nil {
+		pc.log.Warnf("Failed to start QUIC transport: %s", err)
+	}
+
+	if dtlsDone != nil {
+		<-dtlsDone
+	}
+}
+
+// startDTLSTransport starts the DTLS transport, which carries SRTP and data channels.
+func (pc *PeerConnection) startDTLSTransport(
+	dtlsParameters DTLSParameters,
+	localCryptexMode, remoteCryptexMode srtp.CryptexMode,
+) {
 	pc.dtlsTransport.internalOnCloseHandler = func() {
 		if pc.isClosed.Load() || pc.api.settingEngine.disableCloseByDTLS {
 			return
@@ -3239,17 +3294,26 @@ func (pc *PeerConnection) startTransports(
 	pc.dtlsTransport.setLocalCryptexMode(localCryptexMode)
 	pc.dtlsTransport.setRemoteCryptexMode(remoteCryptexMode)
 
-	// Start the dtls transport
-	err = pc.dtlsTransport.Start(DTLSParameters{
-		Role:         dtlsRole,
-		Fingerprints: []DTLSFingerprint{{Algorithm: fingerprintHash, Value: fingerprint}},
-	})
-	pc.updateConnectionState(pc.ICEConnectionState(), pc.dtlsTransport.State())
+	err := pc.dtlsTransport.Start(dtlsParameters)
+	pc.updateConnectionState(pc.ICEConnectionState(), pc.secureTransportState())
 	if err != nil {
 		pc.log.Warnf("Failed to start manager: %s", err)
+	}
+}
 
+// startDTLSForDataChannel starts DTLS for data channels that a renegotiation adds next to RTP over QUIC.
+func (pc *PeerConnection) startDTLSForDataChannel() {
+	if !pc.mediaOverQUIC() || pc.dtlsTransport.State() != DTLSTransportStateNew {
 		return
 	}
+
+	pc.mu.RLock()
+	dtlsParameters := pc.dtlsParameters
+	pc.mu.RUnlock()
+	if len(dtlsParameters.Fingerprints) == 0 {
+		return
+	}
+	pc.startDTLSTransport(dtlsParameters, srtp.CryptexModeDisabled, srtp.CryptexModeDisabled)
 }
 
 func (pc *PeerConnection) startRTP(
@@ -3259,22 +3323,14 @@ func (pc *PeerConnection) startRTP(
 	// SRTP and the undeclared media processors serve audio and video only, so
 	// a connection with only data channels does without their goroutines.
 	if hasMedia(remoteDesc, currentTransceivers) {
-		transport := pc.mediaTransport()
-		if err := transport.want(); err != nil {
-			pc.log.Warnf("Failed to start SRTP: %s", err)
-		}
-		if pc.undeclaredStarted.CompareAndSwap(false, true) {
-			pc.undeclaredMediaProcessor(transport)
-		}
+		pc.startMediaTransports()
 	}
 
 	pc.startRTPReceivers(remoteDesc, currentTransceivers)
-	if d := haveDataChannel(remoteDesc); d != nil {
-		// RFC 8843 Section 6 permits bundle-only media sections to use port zero.
-		if _, bundleOnly := d.Attribute("bundle-only"); d.MediaName.Port.Value != 0 || bundleOnly {
-			remoteSctpInit, _ := getSctpInit(d)
-			pc.startSCTP(getMaxMessageSize(d), remoteSctpInit)
-		}
+	if d := negotiatedDataChannel(remoteDesc); d != nil {
+		pc.startDTLSForDataChannel()
+		remoteSctpInit, _ := getSctpInit(d)
+		pc.startSCTP(getMaxMessageSize(d), remoteSctpInit)
 	}
 }
 
