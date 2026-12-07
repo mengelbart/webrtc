@@ -764,7 +764,7 @@ func (e *SettingEngine) SetRoQALPN(protocols ...string) {
 // QUIC/RTP/AVPF media sections are accepted. When disabled, remote RoQ media sections are rejected.
 // Data channels keep using DTLS and SCTP. There is no fallback to DTLS-SRTP within an offer,
 // so both peers must enable RoQ. The negotiated transport is kept across renegotiation.
-// Media transport over QUIC is not implemented yet, this only affects SDP negotiation.
+// RoQ requires a QUIC implementation set with SetQUICStack.
 func (e *SettingEngine) EnableRTPOverQUIC(isEnabled bool) {
 	e.rtpOverQUIC = isEnabled
 }
