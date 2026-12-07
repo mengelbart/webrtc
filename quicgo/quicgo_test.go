@@ -21,6 +21,7 @@ import (
 	"github.com/pion/transport/v5/test"
 	"github.com/pion/transport/v5/vnet"
 	"github.com/pion/webrtc/v4"
+	"github.com/pion/webrtc/v4/pkg/media"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -128,6 +129,7 @@ func TestStack(t *testing.T) {
 }
 
 type ortcStack struct {
+	api      *webrtc.API
 	gatherer *webrtc.ICEGatherer
 	ice      *webrtc.ICETransport
 	quic     *webrtc.QUICTransport
@@ -155,7 +157,7 @@ func newORTCStack(t *testing.T, network *vnet.Net) *ortcStack {
 	require.NoError(t, gatherer.Gather())
 	<-gathered
 
-	return &ortcStack{gatherer: gatherer, ice: ice, quic: quic}
+	return &ortcStack{api: api, gatherer: gatherer, ice: ice, quic: quic}
 }
 
 func (s *ortcStack) start(t *testing.T, remote *ortcStack, role webrtc.ICERole) error {
@@ -176,12 +178,8 @@ func (s *ortcStack) start(t *testing.T, remote *ortcStack, role webrtc.ICERole) 
 	return s.quic.Start(quicParams)
 }
 
-func TestQUICTransportOverICE(t *testing.T) {
-	lim := test.TimeOut(20 * time.Second)
-	defer lim.Stop()
-
-	report := test.CheckRoutines(t)
-	defer report()
+func newVNetPair(t *testing.T) (*vnet.Net, *vnet.Net, *vnet.Router) {
+	t.Helper()
 
 	wan, err := vnet.NewRouter(&vnet.RouterConfig{CIDR: "1.2.3.0/24", LoggerFactory: logging.NewDefaultLoggerFactory()})
 	require.NoError(t, err)
@@ -193,13 +191,29 @@ func TestQUICTransportOverICE(t *testing.T) {
 	require.NoError(t, wan.AddNet(netB))
 	require.NoError(t, wan.Start())
 
-	stackA, stackB := newORTCStack(t, netA), newORTCStack(t, netB)
+	return netA, netB, wan
+}
+
+func connectORTCPair(t *testing.T, stackA, stackB *ortcStack) {
+	t.Helper()
 
 	errs := make(chan error, 2)
 	go func() { errs <- stackA.start(t, stackB, webrtc.ICERoleControlling) }()
 	go func() { errs <- stackB.start(t, stackA, webrtc.ICERoleControlled) }()
 	require.NoError(t, <-errs)
 	require.NoError(t, <-errs)
+}
+
+func TestQUICTransportOverICE(t *testing.T) {
+	lim := test.TimeOut(20 * time.Second)
+	defer lim.Stop()
+
+	report := test.CheckRoutines(t)
+	defer report()
+
+	netA, netB, wan := newVNetPair(t)
+	stackA, stackB := newORTCStack(t, netA), newORTCStack(t, netB)
+	connectORTCPair(t, stackA, stackB)
 
 	require.Equal(t, webrtc.QUICTransportStateConnected, stackA.quic.State())
 	require.Equal(t, webrtc.QUICTransportStateConnected, stackB.quic.State())
@@ -214,6 +228,69 @@ func TestQUICTransportOverICE(t *testing.T) {
 	require.NoError(t, stackA.quic.Stop())
 	<-closed
 
+	require.NoError(t, stackB.quic.Stop())
+	require.NoError(t, stackA.ice.Stop())
+	require.NoError(t, stackB.ice.Stop())
+	require.NoError(t, wan.Stop())
+}
+
+func TestMediaOverRoQFlow(t *testing.T) {
+	lim := test.TimeOut(20 * time.Second)
+	defer lim.Stop()
+
+	report := test.CheckRoutines(t)
+	defer report()
+
+	netA, netB, wan := newVNetPair(t)
+	stackA, stackB := newORTCStack(t, netA), newORTCStack(t, netB)
+	connectORTCPair(t, stackA, stackB)
+
+	flowA, err := stackA.quic.Flow(5)
+	require.NoError(t, err)
+	flowB, err := stackB.quic.Flow(5)
+	require.NoError(t, err)
+
+	track, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", "pion",
+	)
+	require.NoError(t, err)
+	sender, err := stackA.api.NewRTPSenderWithRoQFlow(track, flowA)
+	require.NoError(t, err)
+	require.NoError(t, sender.Send(sender.GetParameters()))
+
+	receiver, err := stackB.api.NewRTPReceiverWithRoQFlow(webrtc.RTPCodecTypeVideo, flowB)
+	require.NoError(t, err)
+	require.NoError(t, receiver.Receive(webrtc.RTPReceiveParameters{Encodings: []webrtc.RTPDecodingParameters{{
+		RTPCodingParameters: sender.GetParameters().Encodings[0].RTPCodingParameters,
+	}}}))
+
+	// Frames span several full-size RTP packets, which must fit into single DATAGRAMs.
+	const frameSize = 4000
+	fullSize := flowA.MaxRTPPacketSize()
+	seenFullSize := make(chan int, 1)
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			n, _, readErr := receiver.Track().Read(buf)
+			if readErr != nil || n == fullSize {
+				seenFullSize <- n
+
+				return
+			}
+		}
+	}()
+
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for len(seenFullSize) == 0 {
+		<-ticker.C
+		require.NoError(t, track.WriteSample(media.Sample{Data: bytes.Repeat([]byte{0xAA}, frameSize), Duration: time.Second}))
+	}
+	require.Equal(t, fullSize, <-seenFullSize)
+
+	require.NoError(t, sender.Stop())
+	require.NoError(t, receiver.Stop())
+	require.NoError(t, stackA.quic.Stop())
 	require.NoError(t, stackB.quic.Stop())
 	require.NoError(t, stackA.ice.Stop())
 	require.NoError(t, stackB.ice.Stop())
