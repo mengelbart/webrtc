@@ -262,3 +262,71 @@ func TestPeerConnectionRoQRenegotiation(t *testing.T) {
 
 	closeRoQPair(t, wan, pcOffer, pcAnswer)
 }
+
+func TestPeerConnectionRoQAudioVideoBidirectional(t *testing.T) {
+	lim := test.TimeOut(30 * time.Second)
+	defer lim.Stop()
+
+	report := test.CheckRoutines(t)
+	defer report()
+
+	netA, netB, wan := newVNetPair(t)
+	pcOffer, pcAnswer := newRoQPeerConnection(t, netA), newRoQPeerConnection(t, netB)
+
+	newTrack := func(pc *webrtc.PeerConnection, mimeType, id string) *webrtc.TrackLocalStaticSample {
+		track, err := webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{MimeType: mimeType}, id, "pion")
+		require.NoError(t, err)
+		_, err = pc.AddTrack(track)
+		require.NoError(t, err)
+
+		return track
+	}
+	offerAudio := newTrack(pcOffer, webrtc.MimeTypeOpus, "offer-audio")
+	offerVideo := newTrack(pcOffer, webrtc.MimeTypeVP8, "offer-video")
+	answerAudio := newTrack(pcAnswer, webrtc.MimeTypeOpus, "answer-audio")
+
+	onTracks := func(pc *webrtc.PeerConnection, ids ...string) <-chan struct{} {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		wg.Add(len(ids))
+		pending := map[string]bool{}
+		for _, id := range ids {
+			pending[id] = true
+		}
+		pc.OnTrack(func(remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
+			assert.NotNil(t, receiver.RoQFlow())
+			_, _, readErr := remote.ReadRTP()
+			assert.NoError(t, readErr)
+
+			mu.Lock()
+			defer mu.Unlock()
+			assert.True(t, pending[remote.ID()], remote.ID())
+			delete(pending, remote.ID())
+			wg.Done()
+		})
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+
+		return done
+	}
+	answerReceived := onTracks(pcAnswer, "offer-audio", "offer-video")
+	offerReceived := onTracks(pcOffer, "answer-audio")
+
+	connectRoQPair(t, pcOffer, pcAnswer)
+	allReceived := make(chan struct{})
+	go func() {
+		<-answerReceived
+		<-offerReceived
+		close(allReceived)
+	}()
+	writeSamplesUntil(t, allReceived, offerAudio, offerVideo, answerAudio)
+
+	// Closing the answerer closes the offerer through the QUIC connection.
+	closed := untilState(webrtc.PeerConnectionStateClosed, pcOffer)
+	require.NoError(t, pcAnswer.Close())
+	<-closed
+	closeRoQPair(t, wan, pcOffer)
+}
