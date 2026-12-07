@@ -88,6 +88,15 @@ func (api *API) NewRTPReceiver(kind RTPCodecType, transport *DTLSTransport) (*RT
 	return api.newRTPReceiver(kind, transport), nil
 }
 
+// NewRTPReceiverWithRoQFlow constructs a new RTPReceiver that receives from a RoQ flow.
+func (api *API) NewRTPReceiverWithRoQFlow(kind RTPCodecType, flow *RoQFlow) (*RTPReceiver, error) {
+	if flow == nil {
+		return nil, errRTPReceiverRoQFlowNil
+	}
+
+	return api.newRTPReceiver(kind, flow.transport), nil
+}
+
 func (api *API) newRTPReceiver(kind RTPCodecType, transport rtpTransport) *RTPReceiver {
 	rtpReceiver := &RTPReceiver{
 		kind:       kind,
@@ -118,6 +127,18 @@ func (r *RTPReceiver) Transport() *DTLSTransport {
 	dtlsTransport, _ := r.transport.(*DTLSTransport)
 
 	return dtlsTransport
+}
+
+// RoQFlow returns the RoQ flow the receiver uses, or nil if it does not use RTP over QUIC.
+func (r *RTPReceiver) RoQFlow() *RoQFlow {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if flow, ok := r.transport.(*roqFlowTransport); ok {
+		return flow.public
+	}
+
+	return nil
 }
 
 func (r *RTPReceiver) getParameters() RTPParameters {

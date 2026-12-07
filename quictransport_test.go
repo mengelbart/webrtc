@@ -344,7 +344,7 @@ func TestQUICTransportMedia(t *testing.T) {
 	})
 
 	// The receiving flow is opened before the connection, the sending flow after it.
-	flowB, err := stackB.quic.flowTransport(7)
+	flowB, err := stackB.quic.Flow(7)
 	require.NoError(t, err)
 
 	errA, errB := connectQUICPair(t, stackA, stackB, QUICParameters{})
@@ -356,16 +356,17 @@ func TestQUICTransportMedia(t *testing.T) {
 	certA := stackA.quic.certificates[0].x509Cert.Raw
 	require.Equal(t, certA, stackB.quic.GetRemoteCertificate())
 
-	flowA, err := stackA.quic.flowTransport(7)
+	flowA, err := stackA.quic.Flow(7)
 	require.NoError(t, err)
 
 	track, err := NewTrackLocalStaticSample(RTPCodecCapability{MimeType: MimeTypeVP8}, "video", "pion")
 	require.NoError(t, err)
-	rtpSender, err := stackA.api.newRTPSender(track, flowA)
+	rtpSender, err := stackA.api.NewRTPSenderWithRoQFlow(track, flowA)
 	require.NoError(t, err)
 	require.NoError(t, rtpSender.Send(rtpSender.GetParameters()))
 
-	rtpReceiver := stackB.api.newRTPReceiver(RTPCodecTypeVideo, flowB)
+	rtpReceiver, err := stackB.api.NewRTPReceiverWithRoQFlow(RTPCodecTypeVideo, flowB)
+	require.NoError(t, err)
 	require.NoError(t, rtpReceiver.Receive(RTPReceiveParameters{Encodings: []RTPDecodingParameters{{
 		RTPCodingParameters: rtpSender.GetParameters().Encodings[0].RTPCodingParameters,
 	}}}))
@@ -397,7 +398,7 @@ func TestQUICTransportMedia(t *testing.T) {
 	for seenPacket.Err() == nil || seenRTCP.Err() == nil {
 		<-ticker.C
 		require.NoError(t, track.WriteSample(media.Sample{Data: []byte{0xAA}, Duration: time.Second}))
-		_, err = flowB.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
+		_, err = rtpReceiver.RoQFlow().transport.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 		require.NoError(t, err)
 	}
 
@@ -410,6 +411,48 @@ func TestQUICTransportMedia(t *testing.T) {
 	require.Equal(t, []QUICTransportState{
 		QUICTransportStateConnecting, QUICTransportStateConnected, QUICTransportStateClosed,
 	}, statesA)
+}
+
+func TestRoQFlowAPI(t *testing.T) {
+	stack := newTestQUICStack()
+	stackA, _, closePair := newTestQUICORTCPair(t, stack, stack)
+	defer closePair()
+
+	flow, err := stackA.quic.Flow(3)
+	require.NoError(t, err)
+	again, err := stackA.quic.Flow(3)
+	require.NoError(t, err)
+	assert.Same(t, flow, again)
+	assert.Equal(t, uint64(3), flow.ID())
+	assert.Same(t, stackA.quic, flow.Transport())
+	assert.Equal(t, outboundMTU, flow.MaxRTPPacketSize())
+
+	_, err = stackA.quic.Flow(roq.MaxVarint + 1)
+	assert.ErrorIs(t, err, roq.ErrVarintTooLarge)
+
+	track, err := NewTrackLocalStaticSample(RTPCodecCapability{MimeType: MimeTypeVP8}, "video", "pion")
+	require.NoError(t, err)
+
+	_, err = stackA.api.NewRTPSenderWithRoQFlow(nil, flow)
+	assert.ErrorIs(t, err, errRTPSenderTrackNil)
+	_, err = stackA.api.NewRTPSenderWithRoQFlow(track, nil)
+	assert.ErrorIs(t, err, errRTPSenderRoQFlowNil)
+	_, err = stackA.api.NewRTPReceiverWithRoQFlow(RTPCodecTypeVideo, nil)
+	assert.ErrorIs(t, err, errRTPReceiverRoQFlowNil)
+
+	sender, err := stackA.api.NewRTPSenderWithRoQFlow(track, flow)
+	require.NoError(t, err)
+	assert.Same(t, flow, sender.RoQFlow())
+	assert.Nil(t, sender.Transport())
+
+	receiver, err := stackA.api.NewRTPReceiverWithRoQFlow(RTPCodecTypeVideo, flow)
+	require.NoError(t, err)
+	assert.Same(t, flow, receiver.RoQFlow())
+	assert.Nil(t, receiver.Transport())
+
+	require.NoError(t, stackA.quic.Stop())
+	_, err = stackA.quic.Flow(4)
+	assert.ErrorIs(t, err, errQUICTransportClosed)
 }
 
 func TestQUICTransportUndeclaredSSRC(t *testing.T) {

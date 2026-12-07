@@ -23,6 +23,7 @@ import (
 type roqFlowTransport struct {
 	transport *QUICTransport
 	id        uint64
+	public    *RoQFlow
 
 	rtp  *roqDemux
 	rtcp *roqRTCPDemux
@@ -38,13 +39,16 @@ type roqFlowTransport struct {
 func newRoQFlowTransport(transport *QUICTransport, id uint64) *roqFlowTransport {
 	bufferFactory := transport.api.settingEngine.BufferFactory
 
-	return &roqFlowTransport{
+	flow := &roqFlowTransport{
 		transport: transport,
 		id:        id,
 		rtp:       newRoQDemux(packetio.RTPBufferPacket, bufferFactory),
 		rtcp:      &roqRTCPDemux{roqDemux: newRoQDemux(packetio.RTCPBufferPacket, bufferFactory)},
 		readyCh:   make(chan struct{}),
 	}
+	flow.public = &RoQFlow{transport: flow}
+
+	return flow
 }
 
 // open binds the flow to session and starts demultiplexing it. The caller holds the transport lock.

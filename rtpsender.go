@@ -67,6 +67,17 @@ func (api *API) NewRTPSender(track TrackLocal, transport *DTLSTransport) (*RTPSe
 	return api.newRTPSender(track, transport)
 }
 
+// NewRTPSenderWithRoQFlow constructs a new RTPSender that sends on a RoQ flow.
+func (api *API) NewRTPSenderWithRoQFlow(track TrackLocal, flow *RoQFlow) (*RTPSender, error) {
+	if track == nil {
+		return nil, errRTPSenderTrackNil
+	} else if flow == nil {
+		return nil, errRTPSenderRoQFlowNil
+	}
+
+	return api.newRTPSender(track, flow.transport)
+}
+
 func (api *API) newRTPSender(track TrackLocal, transport rtpTransport) (*RTPSender, error) {
 	id, err := randutil.GenerateCryptoRandomString(32, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	if err != nil {
@@ -115,6 +126,18 @@ func (r *RTPSender) Transport() *DTLSTransport {
 	dtlsTransport, _ := r.transport.(*DTLSTransport)
 
 	return dtlsTransport
+}
+
+// RoQFlow returns the RoQ flow the sender uses, or nil if it does not use RTP over QUIC.
+func (r *RTPSender) RoQFlow() *RoQFlow {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	if flow, ok := r.transport.(*roqFlowTransport); ok {
+		return flow.public
+	}
+
+	return nil
 }
 
 // GetParameters describes the current configuration for the encoding and

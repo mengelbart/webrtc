@@ -33,6 +33,7 @@ func Test_ORTC_Media(t *testing.T) {
 	rtpSender, err := stackA.api.NewRTPSender(track, stackA.dtls)
 	assert.NoError(t, err)
 	assert.NoError(t, rtpSender.Send(rtpSender.GetParameters()))
+	assert.Nil(t, rtpSender.RoQFlow())
 
 	rtpReceiver, err := stackB.api.NewRTPReceiver(RTPCodecTypeVideo, stackB.dtls)
 	assert.NoError(t, err)
